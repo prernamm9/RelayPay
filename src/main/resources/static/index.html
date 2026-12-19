@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#103d37">
+<title>RelayPay • Wallet lab</title>
+<link rel="stylesheet" href="/style.css">
+<header><nav><b><i>⇄</i> RelayPay</b><span>INR SANDBOX</span><button id="network">Go offline</button></nav></header>
+<main>
+<div class="bar"><h1>Wallet overview</h1><select id="wallet" aria-label="Active wallet"><option value="0">Prerna · Personal</option><option value="1">Kite Books · Merchant</option></select></div>
+<div id="notice" role="status">Preparing device keys…</div>
+<div class="grid">
+<section class="balance">
+<div class="row"><strong>Settled balance</strong><small id="sync">Connecting</small></div>
+<h2 id="total">₹ —</h2>
+<div id="pending"></div>
+<div class="row"><code id="address"></code><button id="copy">Copy ID</button></div>
+</section>
+<section class="send">
+<h3>Send money</h3>
+<form id="send">
+<label for="target">Recipient wallet ID</label><input id="target" required autocomplete="off">
+<label for="amount">Amount in INR</label><input id="amount" inputmode="decimal" placeholder="₹ 0.00" required pattern="[0-9]{1,7}([.][0-9]{1,2})?">
+<button class="primary" id="submit" disabled>Sign &amp; send ↗</button>
+</form>
+<p>Simulated funds only. Offline orders expire after 24 hours. Funds move only after server approval.</p>
+</section>
+<section class="queue">
+<div class="row"><h3>Device queue</h3><button id="retry">Sync now</button></div>
+<div id="orders"></div>
+</section>
+</div>
+<section><div class="row"><h3>Recent activity</h3><button id="reconcile">Check ledger</button></div>
+<div id="history"></div></section>
+<footer>RelayPay &nbsp; / &nbsp; Local simulation · Both wallets belong to this browser profile.</footer>
+</main><script src="/app.js"></script>
+</html>
