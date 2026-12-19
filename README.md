@@ -1,28 +1,65 @@
-# RelayPay • offline payment simulation
+# RelayPay
 
-A browser wallet and Spring Boot settlement service. Practise sending simulated INR while disconnected, then inspect the database decisions that occur on reconnect. No bank integration or real money. All services run locally.
+RelayPay is a Java and Spring Boot project that simulates wallet payments when the internet connection is unreliable.
 
-## Start on Windows
+I wanted to see what happens when someone sends a payment, loses connection and tries again. The browser saves a signed payment request locally. Once the connection is back, the server checks the request and updates both wallets. Retrying the same successful payment won’t debit the sender twice.
 
-1. Install Java 21 and verify with `java -version`. Extract the entire release ZIP to a writable folder.
-2. Double-click **run-windows.bat** or run `java -jar relaypay.jar` from the extracted folder.
-3. Wait for "Started RelayPay" and open **http://localhost:8080** in Chrome or Edge. The first visit requires the local server. No internet connection is needed with the bundled JAR.
-4. Leave the terminal open. Press Ctrl+C to stop. Launch from the same directory next time so the H2 database in data/ is reused.
+**Offline payments stay pending until the server accepts them.** The app uses simulated INR and runs locally.
 
-For a source checkout, use JDK 21 and Maven 3.9. Run `mvn clean package` then `java -jar target/relaypay-1.0.jar`. The first build downloads dependencies. The built JAR is excluded from Git. Use a fresh browser profile when switching between databases.
+## How it works
 
-## Five-minute walkthrough
+1. The browser creates two demo wallets with ₹10,000 each.
+2. When you send money, the browser signs the request and saves it in IndexedDB.
+3. Once online, the app sends the request to the server. The server checks the signature, payment ID, expiry and available balance.
+4. The debit, credit and balance updates are saved together in one database transaction.
 
-1. The browser creates two independent signing keys and registers two simulated wallets. Each receives ₹10,000 from the demo reserve. Copy wallet IDs if sending between browser profiles on the same server.
-2. In Prerna's wallet choose **Go offline**. This pauses new sync attempts in this tab. Enter 123.45 for Kite Books. Click **Sign & queue**. Check that the settled balance is still ₹10,000.
-3. Choose **Go online**. The new settled balance should be ₹9,876.55. Switch to Kite Books and verify ₹10,123.45.
-4. Choose **Refund** on the incoming payment, confirm it and check both balances. Use **Check ledger** to run reconciliation.
-5. For a real disconnect, wait for the first successful sync, then select Offline under DevTools → Network. Queue a transfer and reload normally with the network still offline. Restore networking and click **Sync now**. The simulation button alone resets on reload.
-6. Try two ₹7,000 debits offline from a fresh ₹10,000 wallet. Only one can settle. Review the rejection under Device queue. A queued instruction never constitutes proof of receipt.
+A refund creates a separate transaction linked to the original payment. You can also check whether each wallet balance matches its ledger entries.
 
-## Full stack
+## Tech stack
 
-Stop the local JAR first. With Docker Compose v2 run `docker compose up --build`. Use a separate browser profile for this independent database. Docker downloads images on first run. Services bind to loopback.
+- Java 21, Spring Boot, Maven and Spring JDBC
+- HTML, CSS, JavaScript, Web Crypto API, IndexedDB and a service worker
+- H2 for local development and PostgreSQL with Docker Compose
+- Kafka and Redis for payment events, Prometheus and Grafana for monitoring
+
+## Run locally
+
+With JDK 21 and Maven 3.9 installed, run these commands from a terminal.
+
+```sh
+git clone https://github.com/prernamm9/RelayPay.git
+cd RelayPay
+mvn spring-boot:run
+```
+
+Open [localhost:8080](http://localhost:8080) in Chrome or Edge. This starts the app with H2. Docker is optional.
+
+## Try an offline payment
+
+Select **Go offline**, send ₹250 to Kite Books and check the device queue. The sender’s settled balance should still be ₹10,000.
+
+Select **Go online**. Once the payment settles, the sender should have ₹9,750 and Kite Books should have ₹10,250. Switch to Kite Books, select **Refund** and run **Check ledger**.
+
+To test a real disconnect, let the first sync finish, then select **Offline** in the browser’s Network panel. Queue a payment and reload the page before reconnecting. The request should still be there.
+
+## Tests
+
+Run `mvn test` to check duplicate payments, refunds, expired or modified requests, concurrent transfers, rollback and reconciliation.
+
+One [test](src/test/java/pay/LedgerTest.java) submits 24 transfers of ₹1,000 from a wallet holding ₹10,000. It checks that exactly 10 succeed and that the sender’s balance ends at zero.
+
+<details>
+<summary>PostgreSQL and browser tests</summary>
+
+For PostgreSQL use a **dedicated disposable test database** owned by relay and set TEST_DB to its JDBC URL and SPRING_DATASOURCE_PASSWORD to its password. Run `mvn test` again. The tests insert fixtures and temporarily impose a failure constraint. Never point them at a shared database. See .github/workflows/check.yml.
+
+For a browser test, start the server, install Python Playwright with `python -m pip install playwright`, run `python -m playwright install chromium` and then `python tests/browser.py`. Use a disposable local instance.
+
+</details>
+
+## Docker setup
+
+Stop the local server first. From the project root, run `docker compose up --build`. Use a separate browser profile for this independent database. Docker downloads images on first run. Services bind to loopback.
 
 | Component | Where to look |
 | --- | --- |
@@ -36,15 +73,7 @@ Choose the RelayPay dashboard in Grafana. Observe transfer count, unpublished ev
 
 **Failure drill** — After the stack is healthy run `docker compose stop kafka`, settle a transfer and observe the outbox backlog. Restart with `docker compose start kafka`. Watch the backlog drain as delivery retries. Use `docker compose down` to stop and retain the database. The standalone H2 mode leaves outbox records pending by design.
 
-## Design and trade-offs
-
-- **Device** — app.js generates non-exportable Web Crypto ECDSA private keys in IndexedDB. The service worker caches only the UI. The browser stores signed orders before sending and refreshes both snapshots while the page is open. Close the tab and delivery resumes on the next visit. The queue is local to the browser and origin. Cached balances are historical.
-- **Settlement** — Ledger.java verifies the signature, locks wallet rows by ascending UUID string, checks for prior success, validates age and available funds, then writes the payment, two opposite postings, two balances and the outbox row in one transaction. Amounts are integer paise. A duplicate successful ID with identical fields returns the prior success. A conflicting ID fails. Permanent client rejections are displayed locally. Failed orders are not stored as server-side tombstones, so a retained valid instruction rejected for low funds could be resubmitted before expiry.
-- **Refund** — the original recipient signs a new full reversal. The server checks the parties, amount, balance and unique original reference. The original record is retained. No partial refunds.
-- **Distribution** — one authoritative SQL ledger keeps settlement atomic. Events.java leases committed outbox rows and publishes IDs to Kafka with capped exponential backoff. A crash after publication can repeat an event. Redis uses the payment ID as a sorted-set member so a repeat updates the same item. Redis is disposable and never authorizes transfers. Its index may lag or require a rebuild from SQL after loss. The Kafka broker and SQL database are single instances.
-- **Reconciliation** — the audit compares each balance to its posting sum and checks both postings against each payment. It reports inconsistencies without rewriting history. This is an internal check, without external bank statements.
-
-## API contract
+## API
 
 | Endpoint | Request |
 | --- | --- |
@@ -55,12 +84,14 @@ Choose the RelayPay dashboard in Grafana. Observe transfer count, unpublished ev
 
 Sign the UTF-8 string `relay-v1|id|payer|recipient|amount|created|original` with ECDSA SHA-256. Use lowercase UUIDs, integer paise, Unix milliseconds and an empty final field for ordinary transfers. Send original as JSON null in that case. Signature encoding is base64 of raw P1363 bytes. A new payment can be up to 24 hours old or 60 seconds ahead. The demo caps individual payments at ₹10 lakh.
 
-## Tests
+## Design notes
 
-Run `mvn test` for H2. For PostgreSQL use a **dedicated disposable test database** owned by relay and set TEST_DB to its JDBC URL and SPRING_DATASOURCE_PASSWORD to its password. Run `mvn test` again. The tests insert fixtures and temporarily impose a failure constraint. Never point them at a shared database. See .github/workflows/check.yml.
+[Ledger.java](src/main/java/pay/Ledger.java) locks the two wallets in a consistent order before checking available funds. Amounts are stored in paise to avoid rounding errors.
 
-For a browser test, start the server, install Python Playwright with `python -m pip install playwright`, run `python -m playwright install chromium` and then `python tests/browser.py`. Use a disposable local instance.
+The database also records an event in the same transaction. In Docker mode, [Events.java](src/main/java/pay/Events.java) publishes these events to Kafka and retries failed deliveries. Redis indexes activity by payment ID, so receiving an event twice updates the same entry. The database remains the source of truth for balances.
 
-## Boundaries
+## Limitations
 
-Keep this demo on localhost. It has open demo funding, shared browser access to both wallets, no human authentication or device recovery, no production secret management, and no trusted offline hardware. Anyone controlling the profile or executing same-origin scripts could request signatures. Local data is not separately encrypted. Clearing browser data loses keys and pending orders. Network delivery can be delayed and concurrent orders can spend the available balance first. Do not release goods based on a pending order. A real deployment would require identity controls, key lifecycle management, transport protection, fraud controls, independent security review and operational safeguards.
+- Keep the demo on localhost. Both wallets are accessible from the same browser profile. Anyone with access to that profile can sign requests.
+- Pending requests expire after 24 hours. Funds aren’t reserved offline, so a payment can fail if another one settles first. An unexpired request rejected for insufficient funds can be submitted again.
+- Sync runs while the app is open. Clearing browser data removes the keys and pending payments. There’s no account recovery.
